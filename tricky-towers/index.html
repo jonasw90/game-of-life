@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tricky Towers</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #1a1a2e;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      min-height: 100vh;
+      font-family: 'Segoe UI', sans-serif;
+      color: #eee;
+      padding: 20px;
+    }
+
+    #game-wrapper {
+      display: flex;
+      gap: 20px;
+      align-items: flex-start;
+    }
+
+    #canvas-container {
+      position: relative;
+    }
+
+    canvas {
+      display: block;
+      border: 2px solid #444;
+      border-radius: 4px;
+      background: #0f0f23;
+    }
+
+    #ui {
+      width: 180px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .panel {
+      background: #16213e;
+      border: 1px solid #333;
+      border-radius: 8px;
+      padding: 14px;
+    }
+
+    .panel h3 {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 2px;
+      color: #888;
+      margin-bottom: 8px;
+    }
+
+    .panel .value {
+      font-size: 28px;
+      font-weight: bold;
+      color: #e94560;
+    }
+
+    #next-canvas {
+      display: block;
+      margin: 0 auto;
+      background: #0f0f23;
+      border-radius: 4px;
+    }
+
+    #controls-info {
+      font-size: 12px;
+      line-height: 1.8;
+      color: #aaa;
+    }
+
+    #controls-info span {
+      color: #e94560;
+      font-weight: bold;
+    }
+
+    #overlay {
+      position: absolute;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      background: rgba(0,0,0,0.82);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      border-radius: 4px;
+      z-index: 10;
+    }
+
+    #overlay h1 {
+      font-size: 36px;
+      color: #e94560;
+      margin-bottom: 8px;
+      text-shadow: 0 0 20px #e94560;
+    }
+
+    #overlay .sub {
+      font-size: 14px;
+      color: #aaa;
+      margin-bottom: 4px;
+    }
+
+    #overlay .final-score {
+      font-size: 22px;
+      color: #fff;
+      margin: 12px 0;
+    }
+
+    #overlay button {
+      margin-top: 20px;
+      padding: 12px 32px;
+      font-size: 16px;
+      background: #e94560;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    #overlay button:hover { background: #c73652; }
+
+    #danger-label {
+      position: absolute;
+      left: 4px;
+      color: rgba(233,69,96,0.6);
+      font-size: 11px;
+      letter-spacing: 1px;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+<div id="game-wrapper">
+  <div id="canvas-container">
+    <canvas id="game-canvas"></canvas>
+    <div id="overlay">
+      <h1>TRICKY TOWERS</h1>
+      <div class="sub">Stack pieces as high as you can!</div>
+      <div class="sub" style="margin-top:8px; font-size:12px; color:#777">Physics-based block stacking</div>
+      <button id="start-btn">START GAME</button>
+    </div>
+  </div>
+
+  <div id="ui">
+    <div class="panel">
+      <h3>Height</h3>
+      <div class="value" id="height-display">0</div>
+    </div>
+    <div class="panel">
+      <h3>Score</h3>
+      <div class="value" id="score-display">0</div>
+    </div>
+    <div class="panel">
+      <h3>Pieces</h3>
+      <div class="value" id="pieces-display">0</div>
+    </div>
+    <div class="panel">
+      <h3>Next</h3>
+      <canvas id="next-canvas" width="120" height="80"></canvas>
+    </div>
+    <div class="panel" id="controls-info">
+      <h3>Controls</h3>
+      <span>← →</span> Move<br>
+      <span>↑</span> Rotate<br>
+      <span>↓</span> Soft drop<br>
+      <span>Space</span> Hard drop<br>
+      <span>P</span> Pause
+    </div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+<script>
+(() => {
+  // ─── Canvas & sizing ───────────────────────────────────────────────────────
+  const COLS        = 12;
+  const CELL        = 36;
+  const W           = COLS * CELL;           // 432
+  const H           = 700;
+  const WALL_T      = 30;
+  const FLOOR_Y     = H - WALL_T / 2;
+  const SPAWN_Y     = 60;
+  const DANGER_Y    = 160;                   // if tower top goes above this, alarm
+
+  const canvas = document.getElementById('game-canvas');
+  canvas.width  = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  const nextCanvas = document.getElementById('next-canvas');
+  const nextCtx    = nextCanvas.getContext('2d');
+
+  // ─── Matter.js aliases ─────────────────────────────────────────────────────
+  const { Engine, Render: MRender, Runner, Bodies, Body, Composite, Events,
+          Mouse, MouseConstraint, World } = Matter;
+
+  // ─── Tetromino definitions (grid cells) ────────────────────────────────────
+  // Each shape is an array of [col, row] offsets around centre
+  const SHAPES = {
+    I: { cells: [[-2,0],[-1,0],[0,0],[1,0]],           color: '#00cfcf' },
+    O: { cells: [[-1,-1],[0,-1],[-1,0],[0,0]],          color: '#f0d000' },
+    T: { cells: [[-1,0],[0,0],[1,0],[0,-1]],            color: '#a000f0' },
+    S: { cells: [[0,-1],[1,-1],[-1,0],[0,0]],           color: '#00c000' },
+    Z: { cells: [[-1,-1],[0,-1],[0,0],[1,0]],           color: '#e00000' },
+    L: { cells: [[-1,0],[0,0],[1,0],[1,-1]],            color: '#f07000' },
+    J: { cells: [[-1,-1],[-1,0],[0,0],[1,0]],           color: '#0070f0' },
+  };
+  const SHAPE_KEYS = Object.keys(SHAPES);
+
+  // ─── Physics engine ────────────────────────────────────────────────────────
+  let engine, world;
+
+  function createEngine() {
+    engine = Engine.create({ gravity: { x: 0, y: 1.4 } });
+    world  = engine.world;
+  }
+
+  // ─── Game state ────────────────────────────────────────────────────────────
+  let activePiece   = null;   // { bodies: [], color, key, settled }
+  let settledBodies = [];     // all bodies that have stopped moving
+  let nextShapeKey  = null;
+  let score         = 0;
+  let piecesPlaced  = 0;
+  let gameRunning   = false;
+  let paused        = false;
+  let gameOver      = false;
+  let inputLocked   = false;
+  let lastUpdate    = 0;
+  let towerHeight   = 0;      // pixels above floor
+  let maxTowerHeight = 0;
+
+  // ─── Helpers ───────────────────────────────────────────────────────────────
+  function randomShape() {
+    return SHAPE_KEYS[Math.floor(Math.random() * SHAPE_KEYS.length)];
+  }
+
+  function createPiece(key, cx, cy) {
+    const { cells, color } = SHAPES[key];
+    const bodies = cells.map(([dc, dr]) => {
+      const bx = cx + dc * CELL;
+      const by = cy + dr * CELL;
+      const b  = Bodies.rectangle(bx, by, CELL - 2, CELL - 2, {
+        restitution: 0.05,
+        friction:    0.7,
+        frictionAir: 0.01,
+        density:     0.002,
+        label:       'piece',
+        collisionFilter: { category: 0x0001, mask: 0x0003 },
+      });
+      b.pieceColor = color;
+      return b;
+    });
+
+    // Keep blocks together as a compound — add constraints
+    const constraints = [];
+    for (let i = 0; i < bodies.length - 1; i++) {
+      for (let j = i + 1; j < bodies.length; j++) {
+        const dx = bodies[j].position.x - bodies[i].position.x;
+        const dy = bodies[j].position.y - bodies[i].position.y;
+        const dist = Math.sqrt(dx*dx + dy*dy);
+        // Only constrain immediate neighbours (≤ 1 cell diagonal)
+        if (dist <= CELL * 1.5) {
+          constraints.push(Matter.Constraint.create({
+            bodyA: bodies[i],
+            bodyB: bodies[j],
+            length: dist,
+            stiffness: 0.9,
+            damping:   0.05,
+            render: { visible: false }
+          }));
+        }
+      }
+    }
+
+    Composite.add(world, [...bodies, ...constraints]);
+
+    return { bodies, constraints, color, key, settled: false };
+  }
+
+  function spawnPiece() {
+    const key = nextShapeKey || randomShape();
+    nextShapeKey = randomShape();
+    drawNextPiece();
+
+    // Spawn centred at top
+    const cx = W / 2;
+    const cy = SPAWN_Y;
+    activePiece = createPiece(key, cx, cy);
+
+    // Check if spawn area already occupied (game over condition)
+    inputLocked = false;
+  }
+
+  // ─── Walls & floor ─────────────────────────────────────────────────────────
+  function createBoundaries() {
+    const wallOpts = {
+      isStatic: true, label: 'wall',
+      friction: 0.5, restitution: 0.1,
+      collisionFilter: { category: 0x0002, mask: 0x0001 },
+    };
+    const floor  = Bodies.rectangle(W/2, H - WALL_T/2, W, WALL_T, wallOpts);
+    const wallL  = Bodies.rectangle(-WALL_T/2, H/2, WALL_T, H*2, wallOpts);
+    const wallR  = Bodies.rectangle(W + WALL_T/2, H/2, WALL_T, H*2, wallOpts);
+    Composite.add(world, [floor, wallL, wallR]);
+  }
+
+  // ─── Check if active piece has settled ────────────────────────────────────
+  function pieceSettled(piece) {
+    if (!piece) return false;
+    return piece.bodies.every(b => {
+      const speed = Math.sqrt(b.speed * b.speed);
+      return speed < 0.3;
+    });
+  }
+
+  let settleTimer = 0;
+
+  function updateSettleCheck(dt) {
+    if (!activePiece || activePiece.settled) return;
+
+    const avgY = activePiece.bodies.reduce((s,b) => s + b.position.y, 0) / activePiece.bodies.length;
+    // If all bodies are slow enough AND not at spawn height any more
+    if (avgY > SPAWN_Y + CELL * 2 && pieceSettled(activePiece)) {
+      settleTimer += dt;
+      if (settleTimer > 600) {
+        settleTimer = 0;
+        confirmSettle();
+      }
+    } else {
+      settleTimer = 0;
+    }
+  }
+
+  function confirmSettle() {
+    if (!activePiece) return;
+    activePiece.settled = true;
+    settledBodies.push(...activePiece.bodies);
+    piecesPlaced++;
+    score += 10;
+
+    // Update tower height
+    measureTower();
+
+    // Check game-over: top above danger threshold with new piece that can't spawn
+    if (towerHeight > H - DANGER_Y - CELL * 4) {
+      triggerGameOver();
+      return;
+    }
+
+    activePiece = null;
+    spawnPiece();
+  }
+
+  function measureTower() {
+    if (settledBodies.length === 0) { towerHeight = 0; return; }
+    let minY = H;
+    for (const b of settledBodies) {
+      if (b.position.y < minY) minY = b.position.y;
+    }
+    towerHeight = Math.max(0, (H - WALL_T) - minY);
+    if (towerHeight > maxTowerHeight) {
+      maxTowerHeight = towerHeight;
+      score = Math.max(score, piecesPlaced * 10 + Math.floor(maxTowerHeight));
+    }
+  }
+
+  // ─── Input handling ────────────────────────────────────────────────────────
+  const MOVE_FORCE   = 0.015;
+  const ROTATE_TORQUE = 0.004;
+
+  function applyToActive(fn) {
+    if (!activePiece || activePiece.settled || inputLocked) return;
+    activePiece.bodies.forEach(fn);
+  }
+
+  const keys = {};
+  document.addEventListener('keydown', e => {
+    if (!gameRunning || gameOver) return;
+    keys[e.code] = true;
+
+    switch (e.code) {
+      case 'ArrowLeft':
+        e.preventDefault();
+        applyToActive(b => Body.applyForce(b, b.position, { x: -MOVE_FORCE, y: 0 }));
+        break;
+      case 'ArrowRight':
+        e.preventDefault();
+        applyToActive(b => Body.applyForce(b, b.position, { x:  MOVE_FORCE, y: 0 }));
+        break;
+      case 'ArrowDown':
+        e.preventDefault();
+        applyToActive(b => Body.applyForce(b, b.position, { x: 0, y: MOVE_FORCE * 1.5 }));
+        break;
+      case 'ArrowUp':
+        e.preventDefault();
+        rotatePiece();
+        break;
+      case 'Space':
+        e.preventDefault();
+        hardDrop();
+        break;
+      case 'KeyP':
+        togglePause();
+        break;
+    }
+  });
+
+  document.addEventListener('keyup', e => { keys[e.code] = false; });
+
+  function rotatePiece() {
+    if (!activePiece || activePiece.settled || inputLocked) return;
+    // Rotate each block around the centroid
+    const cx = activePiece.bodies.reduce((s,b) => s + b.position.x, 0) / activePiece.bodies.length;
+    const cy = activePiece.bodies.reduce((s,b) => s + b.position.y, 0) / activePiece.bodies.length;
+
+    activePiece.bodies.forEach(b => {
+      const dx = b.position.x - cx;
+      const dy = b.position.y - cy;
+      Body.setPosition(b, { x: cx - dy, y: cy + dx });
+      Body.setVelocity(b, { x: 0, y: 0 });
+      Body.setAngularVelocity(b, 0);
+    });
+  }
+
+  function hardDrop() {
+    if (!activePiece || activePiece.settled || inputLocked) return;
+    applyToActive(b => {
+      Body.setVelocity(b, { x: b.velocity.x, y: 20 });
+    });
+  }
+
+  function togglePause() {
+    if (gameOver) return;
+    paused = !paused;
+  }
+
+  // ─── Render ────────────────────────────────────────────────────────────────
+  function drawBlock(ctx, x, y, w, h, color, alpha = 1) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.fillRect(x - w/2, y - h/2, w, h);
+    // Highlight top-left
+    ctx.fillStyle = 'rgba(255,255,255,0.25)';
+    ctx.fillRect(x - w/2, y - h/2, w, 4);
+    ctx.fillRect(x - w/2, y - h/2, 4, h);
+    // Shadow bottom-right
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.fillRect(x - w/2, y + h/2 - 4, w, 4);
+    ctx.fillRect(x + w/2 - 4, y - h/2, 4, h);
+    ctx.restore();
+  }
+
+  function drawScene() {
+    ctx.clearRect(0, 0, W, H);
+
+    // Background grid (subtle)
+    ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+    ctx.lineWidth = 1;
+    for (let x = 0; x <= W; x += CELL) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+    }
+    for (let y = 0; y <= H; y += CELL) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    }
+
+    // Danger zone line
+    ctx.save();
+    ctx.strokeStyle = towerHeight > H - DANGER_Y - CELL * 5
+      ? 'rgba(233,69,96,0.8)' : 'rgba(233,69,96,0.3)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.moveTo(0, DANGER_Y);
+    ctx.lineTo(W, DANGER_Y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.font = '11px sans-serif';
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.fillText('DANGER', 6, DANGER_Y - 5);
+    ctx.restore();
+
+    // Floor
+    ctx.fillStyle = '#2a2a4a';
+    ctx.fillRect(0, H - WALL_T, W, WALL_T);
+    ctx.fillStyle = '#3a3a6a';
+    ctx.fillRect(0, H - WALL_T, W, 3);
+
+    // All settled bodies
+    for (const b of settledBodies) {
+      const { x, y } = b.position;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(b.angle);
+      drawBlock(ctx, 0, 0, CELL - 2, CELL - 2, b.pieceColor);
+      ctx.restore();
+    }
+
+    // Active piece
+    if (activePiece) {
+      const alpha = activePiece.settled ? 0.5 : 1;
+      for (const b of activePiece.bodies) {
+        const { x, y } = b.position;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(b.angle);
+        drawBlock(ctx, 0, 0, CELL - 2, CELL - 2, activePiece.color, alpha);
+        // Glow for active piece
+        ctx.shadowColor  = activePiece.color;
+        ctx.shadowBlur   = 8;
+        ctx.strokeStyle  = 'rgba(255,255,255,0.4)';
+        ctx.lineWidth    = 1;
+        ctx.strokeRect(-(CELL-2)/2, -(CELL-2)/2, CELL-2, CELL-2);
+        ctx.restore();
+      }
+    }
+
+    // Pause overlay
+    if (paused) {
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 40px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('PAUSED', W/2, H/2);
+      ctx.font = '16px sans-serif';
+      ctx.fillStyle = '#aaa';
+      ctx.fillText('Press P to resume', W/2, H/2 + 36);
+      ctx.textAlign = 'left';
+    }
+  }
+
+  function drawNextPiece() {
+    nextCtx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
+    if (!nextShapeKey) return;
+    const { cells, color } = SHAPES[nextShapeKey];
+    const cs = 22;
+    const cx = nextCanvas.width  / 2;
+    const cy = nextCanvas.height / 2;
+    for (const [dc, dr] of cells) {
+      const x = cx + dc * cs;
+      const y = cy + dr * cs;
+      nextCtx.fillStyle = color;
+      nextCtx.fillRect(x - cs/2 + 1, y - cs/2 + 1, cs - 2, cs - 2);
+      nextCtx.fillStyle = 'rgba(255,255,255,0.2)';
+      nextCtx.fillRect(x - cs/2 + 1, y - cs/2 + 1, cs - 2, 3);
+    }
+  }
+
+  function updateHUD() {
+    document.getElementById('height-display').textContent  = Math.floor(towerHeight / CELL);
+    document.getElementById('score-display').textContent   = score;
+    document.getElementById('pieces-display').textContent  = piecesPlaced;
+  }
+
+  // ─── Game over ─────────────────────────────────────────────────────────────
+  function triggerGameOver() {
+    gameOver = true;
+    gameRunning = false;
+
+    const overlay = document.getElementById('overlay');
+    overlay.innerHTML = `
+      <h1>GAME OVER</h1>
+      <div class="sub">Your tower height: <strong>${Math.floor(towerHeight / CELL)}</strong> blocks</div>
+      <div class="final-score">Score: ${score}</div>
+      <div class="sub">Pieces placed: ${piecesPlaced}</div>
+      <button id="start-btn">PLAY AGAIN</button>
+    `;
+    overlay.style.display = 'flex';
+    document.getElementById('start-btn').addEventListener('click', startGame);
+  }
+
+  // ─── Main loop ─────────────────────────────────────────────────────────────
+  let rafId = null;
+
+  function gameLoop(timestamp) {
+    if (!gameRunning) return;
+
+    const dt = Math.min(timestamp - lastUpdate, 50);
+    lastUpdate = timestamp;
+
+    if (!paused) {
+      Engine.update(engine, dt);
+      updateSettleCheck(dt);
+      measureTower();
+      updateHUD();
+
+      // Remove bodies that fell off screen
+      const allBodies = Composite.allBodies(world);
+      for (const b of allBodies) {
+        if (b.label === 'piece' && b.position.y > H + 100) {
+          Composite.remove(world, b);
+          settledBodies = settledBodies.filter(sb => sb !== b);
+          if (activePiece) {
+            activePiece.bodies = activePiece.bodies.filter(ab => ab !== b);
+          }
+        }
+      }
+    }
+
+    drawScene();
+    rafId = requestAnimationFrame(gameLoop);
+  }
+
+  // ─── Start / reset ─────────────────────────────────────────────────────────
+  function startGame() {
+    // Clean up
+    if (rafId) cancelAnimationFrame(rafId);
+    document.getElementById('overlay').style.display = 'none';
+
+    // Reset state
+    score          = 0;
+    piecesPlaced   = 0;
+    towerHeight    = 0;
+    maxTowerHeight = 0;
+    activePiece    = null;
+    settledBodies  = [];
+    settleTimer    = 0;
+    paused         = false;
+    gameOver       = false;
+    inputLocked    = false;
+
+    createEngine();
+    createBoundaries();
+
+    nextShapeKey = randomShape();
+    drawNextPiece();
+    spawnPiece();
+
+    gameRunning = true;
+    lastUpdate  = performance.now();
+    rafId = requestAnimationFrame(gameLoop);
+  }
+
+  // ─── Boot ──────────────────────────────────────────────────────────────────
+  document.getElementById('start-btn').addEventListener('click', startGame);
+
+  // Draw static next-piece preview on load
+  nextShapeKey = randomShape();
+  drawNextPiece();
+})();
+</script>
+</body>
+</html>
